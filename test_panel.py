@@ -179,6 +179,31 @@ with sync_playwright() as p:
     panel.locator('.toc button', has_text='실비아').click()
     page.wait_for_timeout(200)
     check('목차를 눌러 항목으로 이동', entry_in_view(page, '실비아'))
+
+    # 최근 검색어: 선택해서 찾기·결과 클릭·Enter일 때만 남고, 글자를 칠 때는 남지 않는다.
+    panel.get_by_role('button', name='← 목록').click()  # 검색창은 이미 비어 있으므로 목록 버튼으로 홈에 돌아간다.
+    recent = lambda: panel.locator('.recent .chip').all_text_contents()
+    check('최근 검색어: 선택·결과 클릭한 검색어만 최신순', recent() == ['빨간색', '무영검'], str(recent()))
+    panel.locator('.recent .chip', has_text='무영검').click()
+    check('최근 검색어 누르면 다시 검색', panel.locator('#query').input_value() == '무영검' and '카구라' in card_names(panel)[0])
+    panel.locator('#query').fill('루미엘')
+    panel.locator('#query').press('Enter')
+    panel.locator('#query').fill('')
+    check('Enter로 검색어 저장', recent()[:1] == ['루미엘'], str(recent()))
+    panel.get_by_role('button', name='지우기').click()
+    check('최근 검색어 지우기', panel.locator('.recent').count() == 0)
+
+    # 단축키 Ctrl+Shift+F
+    panel.get_by_role('button', name='접기').click()
+    select_text(page, '무영검')
+    page.keyboard.press('Control+Shift+F')
+    check('단축키: 패널 열고 선택한 단어로 검색', panel.locator('aside').is_visible()
+          and panel.locator('#query').input_value() == '무영검' and '카구라' in card_names(panel)[0])
+    page.evaluate('getSelection().removeAllRanges()')
+    panel.get_by_role('button', name='접기').click()
+    page.keyboard.press('Control+Shift+F')
+    focused = page.evaluate("document.querySelector('#zeta-lore-finder').shadowRoot.activeElement?.id")
+    check('단축키: 선택이 없으면 패널 열고 검색창으로 이동', panel.locator('aside').is_visible() and focused == 'query', str(focused))
     ctx.close()
 
     # ── 2) 설정집이 없는 플롯 ──

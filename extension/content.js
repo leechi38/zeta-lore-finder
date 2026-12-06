@@ -140,7 +140,12 @@
       a.source:hover { text-decoration: underline; }
       .toc { margin-top: 8px; max-height: 80px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #495057 #212529; }
       .toc .chip { background: #343a40; color: #ced4da; }
-      .toc .chip:hover { background: #6741d9; color: #f8f9fa; }
+      .section-row { display: flex; align-items: center; justify-content: space-between; }
+      .link { border: 0; background: none; padding: 0; font-size: 11px; color: #868e96; }
+      .link:hover { color: #dee2e6; text-decoration: underline; }
+      .recent { margin-top: 0; margin-bottom: 4px; }
+      .recent .chip { background: #343a40; color: #dee2e6; font-size: 12px; padding: 3px 10px; }
+      .recent .chip:hover, .toc .chip:hover { background: #6741d9; color: #f8f9fa; }
       .entry { padding: 14px 0 16px; border-bottom: 1px solid #343a40; }
       .entry.focus { animation: flash 1.6s ease-out; }
       @keyframes flash { from { background: #343a40; } to { background: #212529; } }
@@ -158,7 +163,7 @@
     </style>
     <div class="root">
       <button id="open" hidden>설정 찾기</button>
-      <button id="find" hidden>설정 찾기</button>
+      <button id="find" hidden title="Ctrl+Shift+F">설정 찾기</button>
       <aside aria-label="설정 찾기 패널">
         <header>
           <div class="row"><span class="title">설정 찾기</span><button class="ghost" id="close">접기</button></div>
@@ -166,7 +171,7 @@
           <form class="connect" id="connect" hidden>
             <div class="row"><input id="plot-input" placeholder="플롯 주소 또는 ID"><button class="ghost" type="submit">연결</button></div>
           </form>
-          <input id="query" type="search" placeholder="대화에서 단어를 선택하거나 직접 입력" autocomplete="off">
+          <input id="query" type="search" placeholder="단어를 선택하거나 직접 입력 (Ctrl+Shift+F)" autocomplete="off">
           <div class="scopes" role="group" aria-label="검색 범위">
             <button class="ghost" type="button" data-scope="title" title="항목 이름과 키워드에서 찾기">제목</button>
             <button class="ghost" type="button" data-scope="all" title="이름·키워드와 본문에서 찾기">제목+내용</button>
@@ -198,7 +203,7 @@
 
   // view: 'list'(검색어가 없으면 홈, 있으면 검색 결과) 또는 'book'(설정집 읽기)
   const state = {
-    ctx: null, index: null, query: '', scope: 'all', pins: [],
+    ctx: null, index: null, query: '', scope: 'all', pins: [], recent: [],
     view: 'list', book: null, // book: { id, focusId, terms }
     listScroll: { home: 0, results: 0 },
   };
@@ -234,7 +239,10 @@
   // ── 홈·검색 결과 ───────────────────────────────────────
 
   function itemCard(item, reason, terms) {
-    const b = button('card', null, () => openBook(item.lorebookId, item.id, terms));
+    const b = button('card', null, () => {
+      if (listKind() === 'results') remember(state.query);
+      openBook(item.lorebookId, item.id, terms);
+    });
     b.append(el('div', 'name', item.name), el('div', 'meta', [item.lorebookTitle, reason].filter(Boolean).join(' · ')));
     b.append(renderChips(item.keywords));
     return b;
@@ -245,6 +253,13 @@
     main.replaceChildren();
     const ix = state.index;
     if (kind === 'home') {
+      if (state.recent.length) {
+        const head = el('div', 'section section-row');
+        head.append(el('span', null, '최근 검색'), button('link', '지우기', clearRecent));
+        const box = el('div', 'chips recent');
+        state.recent.forEach((q) => box.append(button('chip', q, () => { setQuery(q); remember(q); })));
+        main.append(head, box);
+      }
       const pinned = state.pins.map((id) => ix.items.find((i) => i.id === id)).filter(Boolean);
       if (pinned.length) {
         main.append(el('div', 'section', '고정한 항목'));
@@ -363,6 +378,21 @@
     render();
   }
 
+  // 최근 검색어: 플롯별 최대 RECENT_MAX개. 글자를 칠 때마다가 아니라, 단어를 선택해 찾았을 때·Enter·결과를 눌렀을 때만 남긴다.
+  const RECENT_MAX = 8;
+  function remember(q) {
+    const text = String(q ?? '').replace(/\s+/g, ' ').trim();
+    if (!text || !state.index) return;
+    state.recent = [text, ...state.recent.filter((r) => r !== text)].slice(0, RECENT_MAX);
+    store.set(`recent:${state.index.plotId}`, state.recent);
+  }
+
+  function clearRecent() {
+    state.recent = [];
+    if (state.index) store.set(`recent:${state.index.plotId}`, []);
+    render();
+  }
+
   function setScope(scope) {
     state.scope = scope;
     scopeButtons.forEach((b) => b.classList.toggle('on', b.dataset.scope === scope));
@@ -371,12 +401,13 @@
   }
 
   queryInput.addEventListener('input', () => setQuery(queryInput.value));
+  queryInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing) remember(queryInput.value); });
   scopeButtons.forEach((b) => { b.onclick = () => setScope(b.dataset.scope); });
 
   // ── 연결 ───────────────────────────────────────────────
 
   async function connect(ctx) {
-    Object.assign(state, { ctx, index: null, view: 'list', book: null, pins: [], listScroll: { home: 0, results: 0 } });
+    Object.assign(state, { ctx, index: null, view: 'list', book: null, pins: [], recent: [], listScroll: { home: 0, results: 0 } });
     main.replaceChildren();
     $('connect').hidden = true;
     if (!ctx) {
@@ -390,6 +421,7 @@
       if (state.ctx !== ctx) return; // 그사이 다른 방으로 이동했다.
       state.index = index;
       state.pins = (await store.get(`pins:${index.plotId}`)) ?? [];
+      state.recent = (await store.get(`recent:${index.plotId}`)) ?? [];
       const source = index.fromRoom
         ? `설정집 ${index.lorebookCount}권 · 숨겨진 플롯이라 채팅방 정보에서 불러옴`
         : index.lorebookCount ? `설정집 ${index.lorebookCount}권 + 프로필` : '설정집 없음 · 프로필 소개·캐릭터';
@@ -434,12 +466,19 @@
 
   function hideFind() { findBtn.hidden = true; pendingText = ''; }
 
+  // 페이지에서 선택한 글자(검색에 쓸 만한 길이일 때만)
+  function selectedText() {
+    const sel = window.getSelection();
+    const text = sel?.toString().replace(/\s+/g, ' ').trim() ?? '';
+    return text && text.length <= MAX_SELECTION && sel.rangeCount ? text : '';
+  }
+
   document.addEventListener('mouseup', (ev) => {
     if (ev.composedPath().includes(host)) return;
     setTimeout(() => {
       const sel = window.getSelection();
-      const text = sel?.toString().replace(/\s+/g, ' ').trim() ?? '';
-      if (!text || text.length > MAX_SELECTION || !sel.rangeCount) { hideFind(); return; }
+      const text = selectedText();
+      if (!text) { hideFind(); return; }
       const rect = sel.getRangeAt(0).getBoundingClientRect();
       if (!rect.width && !rect.height) { hideFind(); return; }
       pendingText = text;
@@ -460,7 +499,21 @@
     hideFind();
     openPanel();
     setQuery(text);
+    remember(text);
   };
+
+  // 단축키 Ctrl+Shift+F: 패널을 열고 검색창으로 간다. 대화에서 단어를 선택해 둔 채 누르면 그 단어로 바로 찾는다.
+  // 한글 입력 상태에서도 동작하도록 글자(ev.key) 대신 키 위치(ev.code)로 판단한다.
+  document.addEventListener('keydown', (ev) => {
+    if (!(ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === 'KeyF')) return;
+    ev.preventDefault();
+    const text = ev.composedPath().includes(host) ? '' : selectedText();
+    hideFind();
+    openPanel();
+    if (text) { setQuery(text); remember(text); }
+    queryInput.focus();
+    queryInput.select();
+  }, true);
 
   $('close').onclick = closePanel;
   $('open').onclick = openPanel;
