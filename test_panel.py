@@ -4,7 +4,7 @@
   - 칠성: 설정집 3권 + 프로필 소개·캐릭터
   - Escape from Seoul: 설정집 없음, 소개·캐릭터 설명에 설정
   - 혹시 저희 좀 재워 주실 수 있어요?: 설정집 없음, 소개 글이 '# 제목'으로 나뉨
-  - 벨카리온: 노출 등급 라벨로 비로그인 요청에 404 → 안내 문구와 토큰 전송 확인
+  - 벨카리온: 제타가 숨긴(노출 등급 라벨) 플롯 → 안내 문구, 토큰 전송, 채팅방 정보로 대신 불러오기 확인
 채팅방 흐름은 로그인 없이는 열 수 없으므로 채팅방 페이지와 plot-id 응답만 가짜로 두고, 설정은 실제 API에서 받는다.
 """
 import json
@@ -213,7 +213,7 @@ with sync_playwright() as p:
     # ── 3) 노출 등급 라벨로 숨겨진 플롯(벨카리온) ──
     ctx, page, panel = open_plot(browser, BELCA)
     expect(panel.locator('#status')).to_contain_text('노출 등급', timeout=20000)
-    check('숨겨진 플롯·비로그인: 로그인 안내', '로그인해야' in panel.locator('#status').inner_text(), panel.locator('#status').inner_text())
+    check('숨겨진 플롯·비로그인: 로그인 후 채팅방에서 열라고 안내', '채팅방에서' in panel.locator('#status').inner_text(), panel.locator('#status').inner_text())
     ctx.close()
 
     # 실제 제타 앱은 형식이 틀린 TOKEN 쿠키를 지워 버리므로, 제타 앱이 돌지 않는 빈 페이지를 같은 주소에 띄워 확인한다.
@@ -235,6 +235,45 @@ with sync_playwright() as p:
     panel = page.locator('#zeta-lore-finder')
     expect(panel.locator('#status')).to_contain_text('노출 등급', timeout=20000)
     check('숨겨진 플롯: 토큰을 보내고, 만료(401)면 토큰 없이 재시도', plot_auth[:2] == ['Bearer expired-token', None], str(plot_auth))
+    ctx.close()
+
+    # 숨겨진 플롯의 채팅방: 플롯 정보 API는 실제로 404(숨김)이고, 채팅방 정보에 담긴 플롯 데이터로 대신한다.
+    # 채팅방 응답은 테스트용으로 만든 가짜 데이터다(제작자 원문을 저장소에 넣지 않는다).
+    HIDDEN_ROOM = '22222222-3333-4444-8555-666666666666'
+    fake_hidden_plot = {
+        'id': BELCA, 'name': '숨겨진 테스트 플롯', 'characters': [{'name': '아델리아', 'description': None}],
+        'lorebooks': [{'id': 'test-lorebook', 'title': '테스트 세계관', 'items': [
+            {'id': 't1', 'name': '검술체계', 'keywords': ['검술', '소드'], 'sequence': 0,
+             'content': '검술은 소드 비기너, 소드 엑스퍼트, 소드 마스터로 나뉜다.'},
+            {'id': 't2', 'name': '마법체계', 'keywords': ['마법', '서클'], 'sequence': 1,
+             'content': '마법은 1서클부터 8서클까지 있다.'},
+        ]}],
+    }
+    cors = {'access-control-allow-origin': 'https://zeta-ai.io', 'access-control-allow-headers': 'authorization',
+            'access-control-allow-methods': 'GET'}
+
+    def fake_hidden_room(route):
+        if route.request.method == 'OPTIONS':
+            route.fulfill(status=204, headers=cors)
+        else:
+            route.fulfill(status=200, headers=cors, json={'id': HIDDEN_ROOM, 'plot': fake_hidden_plot})
+
+    ctx = browser.new_context(viewport={'width': 1400, 'height': 900})
+    ctx.add_cookies([{'name': 'TOKEN', 'value': 'fake-token', 'domain': 'zeta-ai.io', 'path': '/'}])
+    ctx.route(f'https://zeta-ai.io/ko/rooms/{HIDDEN_ROOM}', lambda r: r.fulfill(
+        content_type='text/html; charset=utf-8', body='<html><body><p>소드 엑스퍼트가 되려면 얼마나 걸려?</p></body></html>'))
+    ctx.route(f'https://api.zeta-ai.io/v1/rooms/{HIDDEN_ROOM}', fake_hidden_room)
+    page = ctx.new_page()
+    page.goto(f'https://zeta-ai.io/ko/rooms/{HIDDEN_ROOM}')
+    inject(page)
+    panel = page.locator('#zeta-lore-finder')
+    expect(panel.locator('#status')).to_contain_text('항목', timeout=20000)
+    st = panel.locator('#status').inner_text()
+    check('숨겨진 플롯의 채팅방: 채팅방 정보로 설정집 표시', '채팅방 정보에서 불러옴' in st and '2항목' in st, st)
+    select_text(page, '소드 엑스퍼트')
+    panel.locator('#find').click()
+    check('숨겨진 플롯의 채팅방: 선택어 검색', card_names(panel)[:1] == ['검술체계'], ', '.join(card_names(panel)))
+    page.screenshot(path=str(OUT / 'room-hidden-plot.png'))
     ctx.close()
 
     # ── 4) 채팅방 흐름 (가짜 채팅방 + 실제 설정 API) ──

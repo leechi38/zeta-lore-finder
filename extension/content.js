@@ -41,14 +41,30 @@
     return null;
   }
 
-  async function resolvePlotId(ctx) {
-    if (ctx.plotId) return ctx.plotId;
-    // 화면의 /plots/ 링크로 추측하지 않는다. 추천 플롯 링크를 잘못 연결할 수 있어서, 실패하면 직접 연결을 안내한다.
+  // 연결 대상의 설정을 불러온다.
+  // - 플롯 페이지: 플롯 정보 API(/v1/plots/:id). 설정집·프로필 소개·캐릭터 설명이 모두 있다.
+  // - 채팅방: 채팅방 정보(/v1/rooms/:id)로 플롯 ID를 얻고 플롯 정보 API를 먼저 시도한다.
+  //   제타가 플롯을 숨기면(노출 등급 라벨) 플롯 정보 API는 로그인해도 404지만, 이미 있는 채팅방의 정보에는
+  //   플롯 데이터(설정집 포함, 프로필 소개 제외)가 들어 있으므로 그것으로 대신한다.
+  // 화면의 /plots/ 링크로 추측하지 않는다. 추천 플롯 링크를 잘못 연결할 수 있어서, 실패하면 직접 연결을 안내한다.
+  async function loadForContext(ctx) {
+    if (ctx.plotId) return loadIndex(ctx.plotId);
+    let roomPlot = null;
     try {
-      const r = await getJson(`/v1/rooms/${ctx.roomId}/plot-id`, { auth: 'required' });
-      if (r?.plotId) return r.plotId;
-    } catch { /* 아래에서 안내한다. */ }
-    throw new Error('PLOT_NOT_FOUND');
+      const room = await getJson(`/v1/rooms/${ctx.roomId}`, { auth: 'required' });
+      roomPlot = room?.plot ?? room?.room?.plot ?? null;
+    } catch { /* plot-id로 한 번 더 시도한다. */ }
+    let plotId = roomPlot?.id;
+    if (!plotId) {
+      try { plotId = (await getJson(`/v1/rooms/${ctx.roomId}/plot-id`, { auth: 'required' }))?.plotId; } catch { /* 아래에서 안내한다. */ }
+    }
+    if (!plotId) throw new Error('PLOT_NOT_FOUND');
+    try {
+      return await loadIndex(plotId);
+    } catch (e) {
+      if (!roomPlot) throw e;
+      return { ...buildIndex(roomPlot), fromRoom: true };
+    }
   }
 
   const indexCache = new Map();
@@ -357,12 +373,13 @@
     }
     setStatus('설정집을 불러오는 중…');
     try {
-      const plotId = await resolvePlotId(ctx);
-      const index = await loadIndex(plotId);
+      const index = await loadForContext(ctx);
       if (state.ctx !== ctx) return; // 그사이 다른 방으로 이동했다.
       state.index = index;
-      state.pins = (await store.get(`pins:${plotId}`)) ?? [];
-      const source = index.lorebookCount ? `설정집 ${index.lorebookCount}권 + 프로필` : '설정집 없음 · 프로필 소개·캐릭터';
+      state.pins = (await store.get(`pins:${index.plotId}`)) ?? [];
+      const source = index.fromRoom
+        ? `설정집 ${index.lorebookCount}권 · 숨겨진 플롯이라 채팅방 정보에서 불러옴`
+        : index.lorebookCount ? `설정집 ${index.lorebookCount}권 + 프로필` : '설정집 없음 · 프로필 소개·캐릭터';
       setStatus(index.items.length
         ? `${index.plotName} · ${source} · ${index.items.length}항목`
         : `${index.plotName} · 공개된 설정이 없어요.`);
@@ -372,8 +389,8 @@
       let msg;
       if (e.message === 'PLOT_NOT_FOUND') msg = '이 채팅방의 플롯을 찾지 못했어요. 로그인 상태를 확인하거나 플롯 주소를 붙여 넣어 연결해 주세요.';
       else if (e.code === 'HIDDEN') msg = readToken()
-        ? '이 플롯은 노출 등급 제한으로 상세 정보가 숨겨져 있어요. 제타 페이지를 새로고침한 뒤 다시 시도해 주세요.'
-        : '이 플롯은 노출 등급 제한으로 로그인해야 설정을 볼 수 있어요. 제타에 로그인한 뒤 새로고침해 주세요.';
+        ? '제타에서 숨긴(노출 등급 제한) 플롯이라 프로필에서는 설정을 불러올 수 없어요. 이 플롯의 채팅방에서 열면 채팅방 정보로 불러와요.'
+        : '제타에서 숨긴(노출 등급 제한) 플롯이에요. 로그인한 뒤 이 플롯의 채팅방에서 열어 주세요.';
       else msg = `설정을 불러오지 못했어요 (${e.message}). 플롯 주소를 붙여 넣어 다시 시도해 주세요.`;
       setStatus(msg, true);
       $('connect').hidden = false;
