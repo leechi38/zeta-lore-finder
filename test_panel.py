@@ -51,27 +51,6 @@ def open_plot(browser, pid):
     return ctx, page, page.locator('#zeta-lore-finder')
 
 
-def select_text(page, needle):
-    """페이지에서 needle이 들어 있는 글자를 선택하고 mouseup을 보낸다."""
-    return page.evaluate("""(needle) => {
-      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      for (let n; (n = w.nextNode());) {
-        const i = n.data.indexOf(needle);
-        if (i < 0 || !n.parentElement.offsetParent) continue;
-        n.parentElement.scrollIntoView({ block: 'center' });
-        return new Promise((ok) => setTimeout(() => {
-          const r = document.createRange();
-          r.setStart(n, i); r.setEnd(n, i + needle.length);
-          const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
-          const rect = r.getBoundingClientRect();
-          n.parentElement.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: rect.left, clientY: rect.top }));
-          ok(true);
-        }, 300));
-      }
-      return false;
-    }""", needle)
-
-
 def card_names(panel):
     return [n.strip() for n in panel.locator('main .card .name').all_text_contents()]
 
@@ -133,14 +112,11 @@ with sync_playwright() as p:
     cards = card_names(panel)
     check('홈: 설정집 3권 + 프로필 소개 + 캐릭터', cards[-2:] == ['프로필 소개', '캐릭터'] and len(cards) == 5, ', '.join(cards))
 
-    # 단어 선택 → 버튼 → 결과 → 설정집에서 해당 위치로 열기
-    check('페이지에서 단어 선택', select_text(page, '무영검'))
-    expect(panel.locator('#find')).to_be_visible(timeout=5000)
-    panel.locator('#find').click()
+    # 검색 → 결과 → 설정집에서 해당 위치로 열기
+    panel.locator('#query').fill('무영검')
     expect(panel.locator('main .card').first).to_be_visible(timeout=5000)
     names = card_names(panel)
-    check('선택어로 검색, 첫 결과 카구라 항목', '카구라' in names[0], ', '.join(names[:3]))
-    check('검색창에 선택어 채움', panel.locator('#query').input_value() == '무영검')
+    check('검색: 첫 결과 카구라 항목', '카구라' in names[0], ', '.join(names[:3]))
     panel.locator('main .card').first.click()
     expect(panel.locator('.booktitle')).to_be_visible(timeout=5000)
     page.wait_for_timeout(300)
@@ -180,10 +156,10 @@ with sync_playwright() as p:
     page.wait_for_timeout(200)
     check('목차를 눌러 항목으로 이동', entry_in_view(page, '실비아'))
 
-    # 최근 검색어: 선택해서 찾기·결과 클릭·Enter일 때만 남고, 글자를 칠 때는 남지 않는다.
+    # 최근 검색어: 결과 클릭·Enter일 때만 남고, 글자를 치거나 범위만 바꿀 때는 남지 않는다.
     panel.get_by_role('button', name='← 목록').click()  # 검색창은 이미 비어 있으므로 목록 버튼으로 홈에 돌아간다.
     recent = lambda: panel.locator('.recent .chip').all_text_contents()
-    check('최근 검색어: 선택·결과 클릭한 검색어만 최신순', recent() == ['빨간색', '무영검'], str(recent()))
+    check('최근 검색어: 결과를 누른 검색어만 최신순', recent() == ['빨간색', '무영검'], str(recent()))
     panel.locator('.recent .chip', has_text='무영검').click()
     check('최근 검색어 누르면 다시 검색', panel.locator('#query').input_value() == '무영검' and '카구라' in card_names(panel)[0])
     panel.locator('#query').fill('루미엘')
@@ -195,15 +171,13 @@ with sync_playwright() as p:
 
     # 단축키 Ctrl+Shift+F
     panel.get_by_role('button', name='접기').click()
-    select_text(page, '무영검')
-    page.keyboard.press('Control+Shift+F')
-    check('단축키: 패널 열고 선택한 단어로 검색', panel.locator('aside').is_visible()
-          and panel.locator('#query').input_value() == '무영검' and '카구라' in card_names(panel)[0])
-    page.evaluate('getSelection().removeAllRanges()')
-    panel.get_by_role('button', name='접기').click()
+    # 패널 검색창의 포커스를 풀어 제타 페이지에 포커스가 있는 상태에서 누른다.
+    page.evaluate("document.querySelector('#zeta-lore-finder').shadowRoot.activeElement?.blur()")
     page.keyboard.press('Control+Shift+F')
     focused = page.evaluate("document.querySelector('#zeta-lore-finder').shadowRoot.activeElement?.id")
-    check('단축키: 선택이 없으면 패널 열고 검색창으로 이동', panel.locator('aside').is_visible() and focused == 'query', str(focused))
+    check('단축키: 접힌 패널을 열고 검색창으로 이동', panel.locator('aside').is_visible() and focused == 'query', str(focused))
+    page.keyboard.type('카구라')
+    check('단축키 후 바로 입력해 검색', '카구라' in (card_names(panel) or [''])[0], ', '.join(card_names(panel)[:2]))
     ctx.close()
 
     # ── 2) 설정집이 없는 플롯 ──
@@ -295,9 +269,8 @@ with sync_playwright() as p:
     expect(panel.locator('#status')).to_contain_text('항목', timeout=20000)
     st = panel.locator('#status').inner_text()
     check('숨겨진 플롯의 채팅방: 채팅방 정보로 설정집 표시', '채팅방 정보에서 불러옴' in st and '2항목' in st, st)
-    select_text(page, '소드 엑스퍼트')
-    panel.locator('#find').click()
-    check('숨겨진 플롯의 채팅방: 선택어 검색', card_names(panel)[:1] == ['검술체계'], ', '.join(card_names(panel)))
+    panel.locator('#query').fill('소드 엑스퍼트')
+    check('숨겨진 플롯의 채팅방: 검색', card_names(panel)[:1] == ['검술체계'], ', '.join(card_names(panel)))
     page.screenshot(path=str(OUT / 'room-hidden-plot.png'))
     ctx.close()
 
@@ -339,9 +312,8 @@ with sync_playwright() as p:
             expect(status).to_contain_text('항목', timeout=20000)
             check('채팅방: 토큰으로 플롯 ID 조회 후 연결', 'Escape from Seoul' in status.inner_text(), status.inner_text())
             check('채팅방: Authorization 헤더 전달', 'Bearer fake-token' in seen_auth, str(seen_auth))
-            select_text(page, '그레이 울프')
-            panel.locator('#find').click()
-            check('채팅방: 선택어 검색', card_names(panel)[:1] == ['세이블'], ', '.join(card_names(panel)[:3]))
+            panel.locator('#query').fill('그레이 울프')
+            check('채팅방: 검색', card_names(panel)[:1] == ['세이블'], ', '.join(card_names(panel)[:3]))
             page.screenshot(path=str(OUT / 'room-flow.png'))
         else:
             expect(status).to_contain_text('찾지 못했어요', timeout=20000)

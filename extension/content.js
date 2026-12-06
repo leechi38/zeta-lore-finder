@@ -5,7 +5,6 @@
 
   const API = 'https://api.zeta-ai.io';
   const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-  const MAX_SELECTION = 40;
 
   // ── 데이터 ─────────────────────────────────────────────
 
@@ -154,16 +153,15 @@
       mark { background: #ffe066; color: #212529; border-radius: 3px; padding: 0 2px; }
       .connect { margin-top: 10px; }
       .connect .row input { margin-top: 0; }
-      #open, #find { position: fixed; z-index: 2147483001; border: 0; border-radius: 999px;
+      #open { position: fixed; z-index: 2147483001; border: 0; border-radius: 999px;
         background: #7950f2; color: #f8f9fa; padding: 7px 13px; font-size: 12.5px; font-weight: 600; }
-      #open:hover, #find:hover { background: #7048e8; }
+      #open:hover { background: #7048e8; }
       #open { right: 16px; top: 16px; }
       [hidden] { display: none !important; }
       @media (max-width: 1100px) { aside { width: min(400px, calc(100vw - 24px)); } }
     </style>
     <div class="root">
-      <button id="open" hidden>설정 찾기</button>
-      <button id="find" hidden title="Ctrl+Shift+F">설정 찾기</button>
+      <button id="open" hidden title="Ctrl+Shift+F">설정 찾기</button>
       <aside aria-label="설정 찾기 패널">
         <header>
           <div class="row"><span class="title">설정 찾기</span><button class="ghost" id="close">접기</button></div>
@@ -171,7 +169,7 @@
           <form class="connect" id="connect" hidden>
             <div class="row"><input id="plot-input" placeholder="플롯 주소 또는 ID"><button class="ghost" type="submit">연결</button></div>
           </form>
-          <input id="query" type="search" placeholder="단어를 선택하거나 직접 입력 (Ctrl+Shift+F)" autocomplete="off">
+          <input id="query" type="search" placeholder="궁금한 설정 검색 (Ctrl+Shift+F)" autocomplete="off">
           <div class="scopes" role="group" aria-label="검색 범위">
             <button class="ghost" type="button" data-scope="title" title="항목 이름과 키워드에서 찾기">제목</button>
             <button class="ghost" type="button" data-scope="all" title="이름·키워드와 본문에서 찾기">제목+내용</button>
@@ -276,7 +274,7 @@
           main.append(b);
         }
         if (!pinned.length) {
-          main.append(el('div', 'empty', '대화에서 궁금한 단어를 드래그한 뒤 ‘설정 찾기’를 누르면\n관련 항목을 찾아 해당 위치를 열어요.'));
+          main.append(el('div', 'empty', '궁금한 단어를 검색하면 관련 항목을 찾아\n설정집의 해당 위치를 열어요.'));
         }
       }
     } else {
@@ -378,7 +376,7 @@
     render();
   }
 
-  // 최근 검색어: 플롯별 최대 RECENT_MAX개. 글자를 칠 때마다가 아니라, 단어를 선택해 찾았을 때·Enter·결과를 눌렀을 때만 남긴다.
+  // 최근 검색어: 플롯별 최대 RECENT_MAX개. 글자를 칠 때마다가 아니라, Enter를 누르거나 결과를 눌렀을 때만 남긴다.
   const RECENT_MAX = 8;
   function remember(q) {
     const text = String(q ?? '').replace(/\s+/g, ' ').trim();
@@ -459,58 +457,14 @@
     connect(ctx);
   }
 
-  // ── 선택한 단어로 찾기 ──────────────────────────────────
+  // ── 단축키 ─────────────────────────────────────────────
 
-  const findBtn = $('find');
-  let pendingText = '';
-
-  function hideFind() { findBtn.hidden = true; pendingText = ''; }
-
-  // 페이지에서 선택한 글자(검색에 쓸 만한 길이일 때만)
-  function selectedText() {
-    const sel = window.getSelection();
-    const text = sel?.toString().replace(/\s+/g, ' ').trim() ?? '';
-    return text && text.length <= MAX_SELECTION && sel.rangeCount ? text : '';
-  }
-
-  document.addEventListener('mouseup', (ev) => {
-    if (ev.composedPath().includes(host)) return;
-    setTimeout(() => {
-      const sel = window.getSelection();
-      const text = selectedText();
-      if (!text) { hideFind(); return; }
-      const rect = sel.getRangeAt(0).getBoundingClientRect();
-      if (!rect.width && !rect.height) { hideFind(); return; }
-      pendingText = text;
-      findBtn.hidden = false;
-      const top = Math.min(rect.bottom + 6, window.innerHeight - 40);
-      const left = Math.min(Math.max(rect.left, 8), window.innerWidth - 100);
-      findBtn.style.top = `${top}px`;
-      findBtn.style.left = `${left}px`;
-    }, 0);
-  });
-  document.addEventListener('mousedown', (ev) => { if (!ev.composedPath().includes(host)) hideFind(); });
-  document.addEventListener('scroll', (ev) => { if (!ev.composedPath().includes(host)) hideFind(); }, true);
-  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideFind(); });
-
-  findBtn.onmousedown = (ev) => ev.preventDefault(); // 버튼을 눌러도 선택이 풀리지 않게 한다.
-  findBtn.onclick = () => {
-    const text = pendingText;
-    hideFind();
-    openPanel();
-    setQuery(text);
-    remember(text);
-  };
-
-  // 단축키 Ctrl+Shift+F: 패널을 열고 검색창으로 간다. 대화에서 단어를 선택해 둔 채 누르면 그 단어로 바로 찾는다.
+  // Ctrl+Shift+F: 패널을 열고 검색창으로 간다.
   // 한글 입력 상태에서도 동작하도록 글자(ev.key) 대신 키 위치(ev.code)로 판단한다.
   document.addEventListener('keydown', (ev) => {
     if (!(ev.ctrlKey && ev.shiftKey && !ev.altKey && !ev.metaKey && ev.code === 'KeyF')) return;
     ev.preventDefault();
-    const text = ev.composedPath().includes(host) ? '' : selectedText();
-    hideFind();
     openPanel();
-    if (text) { setQuery(text); remember(text); }
     queryInput.focus();
     queryInput.select();
   }, true);
