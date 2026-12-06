@@ -1,0 +1,449 @@
+(() => {
+  // 최상위 페이지에서 한 번만 실행한다.
+  if (window.top !== window || document.getElementById('zeta-lore-finder')) return;
+  const { buildIndex, search, segments } = globalThis.ZetaLoreSearch;
+
+  const API = 'https://api.zeta-ai.io';
+  const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+  const MAX_SELECTION = 40;
+
+  // ── 데이터 ─────────────────────────────────────────────
+
+  // 제타 웹은 로그인 토큰을 TOKEN 쿠키에 보관한다. 채팅방의 플롯 ID를 물을 때만 쓴다.
+  function readToken() {
+    const m = document.cookie.match(/(?:^|;\s*)TOKEN=([^;]+)/);
+    return m ? decodeURIComponent(m[1]).replace(/^"|"$/g, '') : null;
+  }
+
+  class ApiError extends Error {
+    constructor(status, code) { super(`HTTP_${status}`); this.status = status; this.code = code; }
+  }
+
+  // auth: 'required'는 토큰이 있어야 하고, 'optional'은 토큰이 있으면 보낸다.
+  // 노출 등급 라벨이 붙은 플롯은 비로그인 요청에 404(plot detail hidden by exposure label)를 돌려주므로
+  // 플롯 정보도 로그인 토큰을 함께 보낸다. 토큰이 만료되어 401이면 토큰 없이 한 번 더 시도한다.
+  async function getJson(path, { auth = 'none' } = {}) {
+    const token = auth === 'none' ? null : readToken();
+    if (auth === 'required' && !token) throw new ApiError(401, 'NO_TOKEN');
+    const res = await fetch(API + path, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (res.ok) return res.json();
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 401 && token && auth === 'optional') return getJson(path);
+    throw new ApiError(res.status, /exposure label/.test(body.message ?? '') ? 'HIDDEN' : body.code);
+  }
+
+  // 현재 주소에서 연결 대상을 찾는다. 플롯 페이지는 주소에 플롯 ID가 있고, 채팅방은 방 ID만 있다.
+  function contextFromUrl(url = location.href) {
+    const plot = url.match(new RegExp(`/plots/(${UUID})`, 'i'));
+    if (plot) return { key: `plot:${plot[1]}`, plotId: plot[1] };
+    const room = url.match(new RegExp(`/rooms/(${UUID})`, 'i'));
+    if (room) return { key: `room:${room[1]}`, roomId: room[1] };
+    return null;
+  }
+
+  async function resolvePlotId(ctx) {
+    if (ctx.plotId) return ctx.plotId;
+    // 화면의 /plots/ 링크로 추측하지 않는다. 추천 플롯 링크를 잘못 연결할 수 있어서, 실패하면 직접 연결을 안내한다.
+    try {
+      const r = await getJson(`/v1/rooms/${ctx.roomId}/plot-id`, { auth: 'required' });
+      if (r?.plotId) return r.plotId;
+    } catch { /* 아래에서 안내한다. */ }
+    throw new Error('PLOT_NOT_FOUND');
+  }
+
+  const indexCache = new Map();
+  function loadIndex(plotId) {
+    if (!indexCache.has(plotId)) {
+      const p = getJson(`/v1/plots/${plotId}`, { auth: 'optional' }).then(buildIndex);
+      p.catch(() => indexCache.delete(plotId));
+      indexCache.set(plotId, p);
+    }
+    return indexCache.get(plotId);
+  }
+
+  // 고정 항목·검색 범위는 확장 프로그램 로컬 저장소에 보관한다. 테스트처럼 확장 API가 없으면 메모리에만 둔다.
+  const memoryStore = new Map();
+  const store = {
+    async get(key) {
+      if (globalThis.chrome?.storage?.local) return (await chrome.storage.local.get(key))[key];
+      return memoryStore.get(key);
+    },
+    async set(key, value) {
+      if (globalThis.chrome?.storage?.local) return chrome.storage.local.set({ [key]: value });
+      memoryStore.set(key, value);
+    },
+  };
+
+  // ── 화면 뼈대 ──────────────────────────────────────────
+
+  const host = document.createElement('div');
+  host.id = 'zeta-lore-finder';
+  const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = `
+    <style>
+      :host { all: initial; }
+      * { box-sizing: border-box; }
+      .root { font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif; color: #e9ecef; font-size: 13px; }
+      button { font: inherit; color: inherit; cursor: pointer; }
+      aside { position: fixed; right: 12px; top: 16px; bottom: 16px; z-index: 2147483000;
+        width: min(400px, calc((100vw - 600px) / 2 - 24px)); min-width: 300px;
+        display: flex; flex-direction: column; overflow: hidden;
+        background: #1e1f24; border: 1px solid #343a40; border-radius: 12px; box-shadow: 0 6px 28px #0007; }
+      header { padding: 12px 12px 10px; border-bottom: 1px solid #2b2e35; }
+      .row { display: flex; align-items: center; gap: 6px; }
+      .title { font-weight: 700; font-size: 14px; flex: 1; }
+      .ghost { background: none; border: 1px solid #495057; border-radius: 6px; padding: 4px 8px; font-size: 12px; white-space: nowrap; }
+      .ghost:hover { background: #2b2e35; }
+      .ghost.on { background: #364fc7; border-color: #4c6ef5; }
+      .status { margin-top: 6px; font-size: 11px; color: #adb5bd; line-height: 1.5; }
+      .status.error { color: #ffa8a8; }
+      input { width: 100%; margin-top: 8px; padding: 8px 10px; border-radius: 8px; font: inherit;
+        border: 1px solid #495057; background: #141518; color: #f1f3f5; outline: none; }
+      input:focus { border-color: #748ffc; }
+      .scopes { display: flex; gap: 4px; margin-top: 6px; }
+      .scopes button { flex: 1; }
+      main { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px 16px; }
+      .section { font-size: 11px; color: #868e96; margin: 10px 0 6px; }
+      .empty { color: #adb5bd; line-height: 1.6; padding: 12px 2px; white-space: pre-line; }
+      .card { display: block; width: 100%; text-align: left; background: #25272d; border: 1px solid transparent;
+        border-radius: 8px; padding: 9px 10px; margin-bottom: 6px; }
+      .card:hover { border-color: #4c6ef5; }
+      .name { font-weight: 600; }
+      .meta { font-size: 11px; color: #adb5bd; margin-top: 3px; }
+      .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+      .chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #343a40; color: #ced4da; border: 0; }
+      button.chip:hover { background: #495057; }
+      .booktop { position: sticky; top: -8px; z-index: 1; margin: -8px -12px 0; padding: 8px 12px;
+        background: #1e1f24; border-bottom: 1px solid #2b2e35; }
+      .booktitle { font-weight: 700; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      a.source { color: #91a7ff; font-size: 12px; white-space: nowrap; }
+      .toc { margin-top: 6px; max-height: 76px; overflow-y: auto; }
+      .entry { padding: 12px 0 14px; border-bottom: 1px solid #2b2e35; }
+      .entry.focus { animation: flash 1.6s ease-out; }
+      @keyframes flash { from { background: #364fc755; } to { background: transparent; } }
+      .entry .row .name { flex: 1; font-size: 14px; }
+      .body { margin-top: 8px; line-height: 1.7; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+      mark { background: #ffe066; color: #212529; border-radius: 2px; padding: 0 1px; }
+      .connect { margin-top: 8px; }
+      .connect .row input { margin-top: 0; }
+      #open, #find { position: fixed; z-index: 2147483001; border-radius: 8px; border: 1px solid #4c6ef5;
+        background: #364fc7; color: white; padding: 6px 10px; font-size: 12px; box-shadow: 0 2px 10px #0006; }
+      #open { right: 16px; top: 16px; }
+      [hidden] { display: none !important; }
+      @media (max-width: 1100px) { aside { width: min(400px, calc(100vw - 24px)); } }
+    </style>
+    <div class="root">
+      <button id="open" hidden>설정 찾기</button>
+      <button id="find" hidden>설정 찾기</button>
+      <aside aria-label="설정 찾기 패널">
+        <header>
+          <div class="row"><span class="title">설정 찾기</span><button class="ghost" id="close">접기</button></div>
+          <div class="status" id="status">연결할 플롯을 찾는 중…</div>
+          <form class="connect" id="connect" hidden>
+            <div class="row"><input id="plot-input" placeholder="플롯 주소 또는 ID"><button class="ghost" type="submit">연결</button></div>
+          </form>
+          <input id="query" type="search" placeholder="대화에서 단어를 선택하거나 직접 입력" autocomplete="off">
+          <div class="scopes" role="group" aria-label="검색 범위">
+            <button class="ghost" type="button" data-scope="title" title="항목 이름과 키워드에서 찾기">제목</button>
+            <button class="ghost" type="button" data-scope="all" title="이름·키워드와 본문에서 찾기">제목+내용</button>
+            <button class="ghost" type="button" data-scope="content" title="본문에서만 찾기">내용</button>
+          </div>
+        </header>
+        <main id="main"></main>
+      </aside>
+    </div>`;
+
+  const $ = (id) => shadow.getElementById(id);
+  const panel = shadow.querySelector('aside');
+  const main = $('main');
+  const queryInput = $('query');
+  const statusEl = $('status');
+  const scopeButtons = [...shadow.querySelectorAll('[data-scope]')];
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const button = (cls, text, onclick) => {
+    const b = el('button', cls, text);
+    b.type = 'button';
+    b.onclick = onclick;
+    return b;
+  };
+
+  // view: 'list'(검색어가 없으면 홈, 있으면 검색 결과) 또는 'book'(설정집 읽기)
+  const state = {
+    ctx: null, index: null, query: '', scope: 'all', pins: [],
+    view: 'list', book: null, // book: { id, focusId, terms }
+    listScroll: { home: 0, results: 0 },
+  };
+
+  function setStatus(text, isError = false) {
+    statusEl.textContent = text;
+    statusEl.classList.toggle('error', isError);
+  }
+
+  function openPanel() { panel.hidden = false; $('open').hidden = true; }
+  function closePanel() { panel.hidden = true; $('open').hidden = false; }
+
+  const usableKeywords = (keywords) => keywords.filter((k) => /[\p{L}\p{N}]/u.test(k));
+  function renderChips(keywords) {
+    const box = el('div', 'chips');
+    usableKeywords(keywords).slice(0, 8).forEach((k) => box.append(el('span', 'chip', k)));
+    return box;
+  }
+
+  const listKind = () => (state.query.trim() ? 'results' : 'home');
+
+  function render() {
+    if (!state.index) { main.replaceChildren(); return; }
+    if (state.view === 'book') renderBook();
+    else renderList();
+  }
+
+  // ── 홈·검색 결과 ───────────────────────────────────────
+
+  function itemCard(item, reason, terms) {
+    const b = button('card', null, () => openBook(item.lorebookId, item.id, terms));
+    b.append(el('div', 'name', item.name), el('div', 'meta', [item.lorebookTitle, reason].filter(Boolean).join(' · ')));
+    b.append(renderChips(item.keywords));
+    return b;
+  }
+
+  function renderList() {
+    const kind = listKind();
+    main.replaceChildren();
+    const ix = state.index;
+    if (kind === 'home') {
+      const pinned = state.pins.map((id) => ix.items.find((i) => i.id === id)).filter(Boolean);
+      if (pinned.length) {
+        main.append(el('div', 'section', '고정한 항목'));
+        pinned.forEach((it) => main.append(itemCard(it, '', [])));
+      }
+      if (!ix.books.length) {
+        main.append(el('div', 'empty', '이 플롯에는 공개된 설정집이나 프로필 소개가 없어요.'));
+      } else {
+        main.append(el('div', 'section', '눌러서 읽기'));
+        for (const book of ix.books) {
+          const b = button('card', null, () => openBook(book.id, null, []));
+          const kind = book.kind === 'lorebook' ? '설정집' : '프로필';
+          b.append(el('div', 'name', book.title), el('div', 'meta', [kind, book.description, `${book.itemIds.length}항목`].filter(Boolean).join(' · ')));
+          main.append(b);
+        }
+        if (!pinned.length) {
+          main.append(el('div', 'empty', '대화에서 궁금한 단어를 드래그한 뒤 ‘설정 찾기’를 누르면\n관련 항목을 찾아 해당 위치를 열어요.'));
+        }
+      }
+    } else {
+      const q = state.query.trim();
+      const results = search(ix, q, state.scope);
+      const scopeName = { title: '제목', all: '제목+내용', content: '내용' }[state.scope];
+      if (!results.length) {
+        main.append(el('div', 'empty', `${scopeName}에서 ‘${q}’와(과) 관련된 설정을 찾지 못했어요.`));
+      } else {
+        main.append(el('div', 'section', `${scopeName}에서 ‘${q}’ 관련 항목 ${results.length}개 · 누르면 설정집에서 열어요`));
+        results.forEach((r) => main.append(itemCard(r.item, r.reason, r.terms)));
+      }
+    }
+    main.scrollTop = state.listScroll[kind] ?? 0;
+  }
+
+  // ── 설정집 읽기 ────────────────────────────────────────
+
+  function openBook(bookId, focusId, terms) {
+    if (state.view === 'list') state.listScroll[listKind()] = main.scrollTop;
+    state.view = 'book';
+    state.book = { id: bookId, focusId, terms: terms ?? [] };
+    renderBook();
+  }
+
+  function backToList() {
+    state.view = 'list';
+    state.book = null;
+    renderList();
+  }
+
+  function scrollToEntry(id, flash) {
+    const entry = main.querySelector(`[data-item="${CSS.escape(id)}"]`);
+    if (!entry) return;
+    // 위에 고정된 설정집 제목·목차에 가리지 않게 그 높이만큼 덜 내린다. scrollIntoView는 제타 페이지까지 움직일 수 있어 쓰지 않는다.
+    const topBar = main.querySelector('.booktop');
+    main.scrollTop = entry.offsetTop - (topBar?.offsetHeight ?? 0) - 4;
+    if (flash) {
+      entry.classList.remove('focus');
+      void entry.offsetWidth; // 같은 항목을 다시 눌러도 깜빡임이 보이게 한다.
+      entry.classList.add('focus');
+    }
+  }
+
+  function renderBook() {
+    const ix = state.index;
+    const { id, focusId, terms } = state.book;
+    const book = ix.books.find((b) => b.id === id);
+    main.replaceChildren();
+    if (!book) { backToList(); return; }
+    const items = book.itemIds.map((iid) => ix.items.find((i) => i.id === iid));
+
+    const top = el('div', 'booktop');
+    const bar = el('div', 'row');
+    const back = button('ghost', listKind() === 'results' ? '← 검색 결과' : '← 목록', backToList);
+    const source = el('a', 'source', '원본 ↗');
+    source.href = book.sourceUrl;
+    source.target = '_blank';
+    source.rel = 'noopener';
+    source.title = book.kind === 'lorebook' ? '제타의 원본 설정집 페이지를 새 탭에서 열기' : '제타의 플롯 프로필 페이지를 새 탭에서 열기';
+    bar.append(back, el('span', 'booktitle', book.title), source);
+    const toc = el('div', 'chips toc');
+    items.forEach((it) => toc.append(button('chip', it.name, () => scrollToEntry(it.id, true))));
+    top.append(bar, el('div', 'meta', `${items.length}항목 · 아래 목차를 눌러 이동`), toc);
+    main.append(top);
+
+    for (const it of items) {
+      const entry = el('section', 'entry');
+      entry.dataset.item = it.id;
+      const head = el('div', 'row');
+      const pinBtn = button('ghost', state.pins.includes(it.id) ? '고정 해제' : '고정', () => togglePin(it.id, pinBtn));
+      head.append(el('span', 'name', it.name), pinBtn);
+      const body = el('div', 'body');
+      for (const seg of segments(it.content, terms)) {
+        body.append(seg.hit ? el('mark', null, seg.text) : document.createTextNode(seg.text));
+      }
+      entry.append(head, renderChips(it.keywords), body);
+      main.append(entry);
+    }
+
+    main.scrollTop = 0;
+    if (focusId) requestAnimationFrame(() => scrollToEntry(focusId, true));
+  }
+
+  async function togglePin(id, btn) {
+    state.pins = state.pins.includes(id) ? state.pins.filter((p) => p !== id) : [...state.pins, id];
+    if (btn) btn.textContent = state.pins.includes(id) ? '고정 해제' : '고정';
+    await store.set(`pins:${state.index.plotId}`, state.pins);
+  }
+
+  // ── 검색 입력 ──────────────────────────────────────────
+
+  function setQuery(q) {
+    state.query = q;
+    state.listScroll.results = 0;
+    state.view = 'list';
+    state.book = null;
+    if (queryInput.value !== q) queryInput.value = q;
+    render();
+  }
+
+  function setScope(scope) {
+    state.scope = scope;
+    scopeButtons.forEach((b) => b.classList.toggle('on', b.dataset.scope === scope));
+    store.set('scope', scope);
+    if (state.query.trim()) setQuery(state.query); // 설정집을 읽던 중이면 바뀐 범위의 결과로 돌아간다.
+  }
+
+  queryInput.addEventListener('input', () => setQuery(queryInput.value));
+  scopeButtons.forEach((b) => { b.onclick = () => setScope(b.dataset.scope); });
+
+  // ── 연결 ───────────────────────────────────────────────
+
+  async function connect(ctx) {
+    Object.assign(state, { ctx, index: null, view: 'list', book: null, pins: [], listScroll: { home: 0, results: 0 } });
+    main.replaceChildren();
+    $('connect').hidden = true;
+    if (!ctx) {
+      setStatus('플롯 페이지나 채팅방에서 사용할 수 있어요. 아래에 플롯 주소를 넣어 직접 연결할 수도 있어요.');
+      $('connect').hidden = false;
+      return;
+    }
+    setStatus('설정집을 불러오는 중…');
+    try {
+      const plotId = await resolvePlotId(ctx);
+      const index = await loadIndex(plotId);
+      if (state.ctx !== ctx) return; // 그사이 다른 방으로 이동했다.
+      state.index = index;
+      state.pins = (await store.get(`pins:${plotId}`)) ?? [];
+      const source = index.lorebookCount ? `설정집 ${index.lorebookCount}권 + 프로필` : '설정집 없음 · 프로필 소개·캐릭터';
+      setStatus(index.items.length
+        ? `${index.plotName} · ${source} · ${index.items.length}항목`
+        : `${index.plotName} · 공개된 설정이 없어요.`);
+      render();
+    } catch (e) {
+      if (state.ctx !== ctx) return;
+      let msg;
+      if (e.message === 'PLOT_NOT_FOUND') msg = '이 채팅방의 플롯을 찾지 못했어요. 로그인 상태를 확인하거나 플롯 주소를 붙여 넣어 연결해 주세요.';
+      else if (e.code === 'HIDDEN') msg = readToken()
+        ? '이 플롯은 노출 등급 제한으로 상세 정보가 숨겨져 있어요. 제타 페이지를 새로고침한 뒤 다시 시도해 주세요.'
+        : '이 플롯은 노출 등급 제한으로 로그인해야 설정을 볼 수 있어요. 제타에 로그인한 뒤 새로고침해 주세요.';
+      else msg = `설정을 불러오지 못했어요 (${e.message}). 플롯 주소를 붙여 넣어 다시 시도해 주세요.`;
+      setStatus(msg, true);
+      $('connect').hidden = false;
+    }
+  }
+
+  $('connect').onsubmit = (ev) => {
+    ev.preventDefault();
+    const v = $('plot-input').value.trim();
+    const m = v.match(new RegExp(UUID, 'i'));
+    if (!m) { setStatus('플롯 주소나 ID를 확인해 주세요.', true); return; }
+    connect({ key: `manual:${m[0]}`, plotId: m[0] });
+  };
+
+  // 제타는 페이지를 새로 불러오지 않고 주소만 바꾸므로, 주소 변화를 주기적으로 확인한다.
+  let lastKey;
+  function watchUrl() {
+    const ctx = contextFromUrl();
+    const key = ctx?.key ?? 'none';
+    if (key === lastKey) return;
+    if (state.ctx?.key?.startsWith('manual:') && !ctx) return; // 직접 연결한 상태는 유지한다.
+    lastKey = key;
+    connect(ctx);
+  }
+
+  // ── 선택한 단어로 찾기 ──────────────────────────────────
+
+  const findBtn = $('find');
+  let pendingText = '';
+
+  function hideFind() { findBtn.hidden = true; pendingText = ''; }
+
+  document.addEventListener('mouseup', (ev) => {
+    if (ev.composedPath().includes(host)) return;
+    setTimeout(() => {
+      const sel = window.getSelection();
+      const text = sel?.toString().replace(/\s+/g, ' ').trim() ?? '';
+      if (!text || text.length > MAX_SELECTION || !sel.rangeCount) { hideFind(); return; }
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (!rect.width && !rect.height) { hideFind(); return; }
+      pendingText = text;
+      findBtn.hidden = false;
+      const top = Math.min(rect.bottom + 6, window.innerHeight - 40);
+      const left = Math.min(Math.max(rect.left, 8), window.innerWidth - 100);
+      findBtn.style.top = `${top}px`;
+      findBtn.style.left = `${left}px`;
+    }, 0);
+  });
+  document.addEventListener('mousedown', (ev) => { if (!ev.composedPath().includes(host)) hideFind(); });
+  document.addEventListener('scroll', (ev) => { if (!ev.composedPath().includes(host)) hideFind(); }, true);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideFind(); });
+
+  findBtn.onmousedown = (ev) => ev.preventDefault(); // 버튼을 눌러도 선택이 풀리지 않게 한다.
+  findBtn.onclick = () => {
+    const text = pendingText;
+    hideFind();
+    openPanel();
+    setQuery(text);
+  };
+
+  $('close').onclick = closePanel;
+  $('open').onclick = openPanel;
+  if (window.innerWidth < 1100) closePanel();
+
+  // ── 시작 ───────────────────────────────────────────────
+
+  document.documentElement.append(host);
+  store.get('scope').then((s) => {
+    setScope(['title', 'all', 'content'].includes(s) ? s : 'all');
+    watchUrl();
+    setInterval(watchUrl, 1000);
+  });
+})();

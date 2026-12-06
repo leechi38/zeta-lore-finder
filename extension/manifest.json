@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "제타 설정 찾아보기",
+  "version": "0.4.0",
+  "description": "제타 오른쪽 패널에서 플롯의 설정집을 읽고, 대화에서 선택한 단어로 관련 설정을 찾는다",
+  "permissions": ["storage"],
+  "content_scripts": [{
+    "matches": ["https://zeta-ai.io/*"],
+    "js": ["search.js", "content.js"],
+    "run_at": "document_idle",
+    "all_frames": false
+  }]
+}
