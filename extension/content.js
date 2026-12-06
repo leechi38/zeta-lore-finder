@@ -97,53 +97,61 @@
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `
     <style>
+      /* 글꼴은 Pretendard(제타 페이지가 이미 불러온 "Pretendard Variable"), 색은 open-color 색표 값만 쓴다. */
       :host { all: initial; }
       * { box-sizing: border-box; }
-      .root { font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif; color: #e9ecef; font-size: 13px; }
-      button { font: inherit; color: inherit; cursor: pointer; }
+      .root { font-family: "Pretendard Variable", Pretendard, sans-serif; color: #e9ecef; font-size: 13px; letter-spacing: -0.01em; }
+      button { font: inherit; color: inherit; cursor: pointer; letter-spacing: inherit; }
       aside { position: fixed; right: 12px; top: 16px; bottom: 16px; z-index: 2147483000;
         width: min(400px, calc((100vw - 600px) / 2 - 24px)); min-width: 300px;
         display: flex; flex-direction: column; overflow: hidden;
-        background: #1e1f24; border: 1px solid #343a40; border-radius: 12px; box-shadow: 0 6px 28px #0007; }
-      header { padding: 12px 12px 10px; border-bottom: 1px solid #2b2e35; }
+        background: #212529; border: 1px solid #343a40; border-radius: 16px; }
+      header { padding: 14px 14px 12px; border-bottom: 1px solid #343a40; }
       .row { display: flex; align-items: center; gap: 6px; }
-      .title { font-weight: 700; font-size: 14px; flex: 1; }
-      .ghost { background: none; border: 1px solid #495057; border-radius: 6px; padding: 4px 8px; font-size: 12px; white-space: nowrap; }
-      .ghost:hover { background: #2b2e35; }
-      .ghost.on { background: #364fc7; border-color: #4c6ef5; }
-      .status { margin-top: 6px; font-size: 11px; color: #adb5bd; line-height: 1.5; }
+      .title { font-weight: 700; font-size: 15px; color: #f8f9fa; flex: 1; }
+      .ghost { background: none; border: 1px solid #495057; border-radius: 8px; padding: 4px 9px; font-size: 12px; color: #dee2e6; white-space: nowrap; }
+      .ghost:hover { background: #343a40; }
+      .status { margin-top: 8px; font-size: 12px; color: #adb5bd; line-height: 1.5; }
+      .status .plot { display: block; font-size: 13px; font-weight: 600; color: #f1f3f5; }
       .status.error { color: #ffa8a8; }
-      input { width: 100%; margin-top: 8px; padding: 8px 10px; border-radius: 8px; font: inherit;
-        border: 1px solid #495057; background: #141518; color: #f1f3f5; outline: none; }
-      input:focus { border-color: #748ffc; }
-      .scopes { display: flex; gap: 4px; margin-top: 6px; }
-      .scopes button { flex: 1; }
-      main { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px 16px; }
-      .section { font-size: 11px; color: #868e96; margin: 10px 0 6px; }
-      .empty { color: #adb5bd; line-height: 1.6; padding: 12px 2px; white-space: pre-line; }
-      .card { display: block; width: 100%; text-align: left; background: #25272d; border: 1px solid transparent;
-        border-radius: 8px; padding: 9px 10px; margin-bottom: 6px; }
-      .card:hover { border-color: #4c6ef5; }
-      .name { font-weight: 600; }
-      .meta { font-size: 11px; color: #adb5bd; margin-top: 3px; }
-      .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
-      .chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #343a40; color: #ced4da; border: 0; }
-      button.chip:hover { background: #495057; }
-      .booktop { position: sticky; top: -8px; z-index: 1; margin: -8px -12px 0; padding: 8px 12px;
-        background: #1e1f24; border-bottom: 1px solid #2b2e35; }
-      .booktitle { font-weight: 700; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      a.source { color: #91a7ff; font-size: 12px; white-space: nowrap; }
-      .toc { margin-top: 6px; max-height: 76px; overflow-y: auto; }
-      .entry { padding: 12px 0 14px; border-bottom: 1px solid #2b2e35; }
+      input { width: 100%; margin-top: 10px; padding: 9px 12px; border-radius: 10px; font: inherit;
+        border: 1px solid #343a40; background: #343a40; color: #f1f3f5; outline: none; }
+      input::placeholder { color: #868e96; }
+      input:focus { border-color: #9775fa; }
+      .scopes { display: flex; gap: 2px; margin-top: 8px; padding: 3px; border-radius: 10px; background: #343a40; }
+      .scopes button { flex: 1; border: 0; background: none; border-radius: 8px; padding: 5px 0; font-size: 12px; color: #adb5bd; }
+      .scopes button:hover { color: #f1f3f5; }
+      .scopes button.on { background: #7048e8; color: #f8f9fa; font-weight: 600; }
+      main { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 18px;
+        scrollbar-width: thin; scrollbar-color: #495057 #212529; }
+      .section { font-size: 11px; font-weight: 600; color: #868e96; margin: 12px 0 8px; }
+      .empty { color: #adb5bd; line-height: 1.7; padding: 14px 2px; white-space: pre-line; }
+      .card { display: block; width: 100%; text-align: left; background: #343a40; border: 1px solid #343a40;
+        border-radius: 12px; padding: 11px 12px; margin-bottom: 8px; }
+      .card:hover { border-color: #845ef7; }
+      .name { font-weight: 600; font-size: 14px; color: #f8f9fa; }
+      .meta { font-size: 12px; color: #adb5bd; margin-top: 3px; line-height: 1.5; }
+      .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+      .chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #495057; color: #dee2e6; border: 0; }
+      .booktop { position: sticky; top: -10px; z-index: 1; margin: -10px -14px 0; padding: 10px 14px;
+        background: #212529; border-bottom: 1px solid #343a40; }
+      .booktitle { font-weight: 700; font-size: 14px; color: #f8f9fa; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      a.source { color: #b197fc; font-size: 12px; white-space: nowrap; text-decoration: none; }
+      a.source:hover { text-decoration: underline; }
+      .toc { margin-top: 8px; max-height: 80px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #495057 #212529; }
+      .toc .chip { background: #343a40; color: #ced4da; }
+      .toc .chip:hover { background: #6741d9; color: #f8f9fa; }
+      .entry { padding: 14px 0 16px; border-bottom: 1px solid #343a40; }
       .entry.focus { animation: flash 1.6s ease-out; }
-      @keyframes flash { from { background: #364fc755; } to { background: transparent; } }
-      .entry .row .name { flex: 1; font-size: 14px; }
-      .body { margin-top: 8px; line-height: 1.7; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
-      mark { background: #ffe066; color: #212529; border-radius: 2px; padding: 0 1px; }
-      .connect { margin-top: 8px; }
+      @keyframes flash { from { background: #343a40; } to { background: #212529; } }
+      .entry .row .name { flex: 1; font-size: 15px; font-weight: 700; }
+      .body { margin-top: 10px; font-size: 13.5px; line-height: 1.75; color: #e9ecef; white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; }
+      mark { background: #ffe066; color: #212529; border-radius: 3px; padding: 0 2px; }
+      .connect { margin-top: 10px; }
       .connect .row input { margin-top: 0; }
-      #open, #find { position: fixed; z-index: 2147483001; border-radius: 8px; border: 1px solid #4c6ef5;
-        background: #364fc7; color: white; padding: 6px 10px; font-size: 12px; box-shadow: 0 2px 10px #0006; }
+      #open, #find { position: fixed; z-index: 2147483001; border: 0; border-radius: 999px;
+        background: #7950f2; color: #f8f9fa; padding: 7px 13px; font-size: 12.5px; font-weight: 600; }
+      #open:hover, #find:hover { background: #7048e8; }
       #open { right: 16px; top: 16px; }
       [hidden] { display: none !important; }
       @media (max-width: 1100px) { aside { width: min(400px, calc(100vw - 24px)); } }
@@ -198,6 +206,11 @@
   function setStatus(text, isError = false) {
     statusEl.textContent = text;
     statusEl.classList.toggle('error', isError);
+  }
+
+  function setConnected(plotName, detail) {
+    statusEl.classList.remove('error');
+    statusEl.replaceChildren(el('span', 'plot', plotName), document.createTextNode(detail));
   }
 
   function openPanel() { panel.hidden = false; $('open').hidden = true; }
@@ -258,7 +271,7 @@
       if (!results.length) {
         main.append(el('div', 'empty', `${scopeName}에서 ‘${q}’와(과) 관련된 설정을 찾지 못했어요.`));
       } else {
-        main.append(el('div', 'section', `${scopeName}에서 ‘${q}’ 관련 항목 ${results.length}개 · 누르면 설정집에서 열어요`));
+        main.append(el('div', 'section', `‘${q}’ 검색 결과 ${results.length}개 · ${scopeName}`));
         results.forEach((r) => main.append(itemCard(r.item, r.reason, r.terms)));
       }
     }
@@ -380,9 +393,7 @@
       const source = index.fromRoom
         ? `설정집 ${index.lorebookCount}권 · 숨겨진 플롯이라 채팅방 정보에서 불러옴`
         : index.lorebookCount ? `설정집 ${index.lorebookCount}권 + 프로필` : '설정집 없음 · 프로필 소개·캐릭터';
-      setStatus(index.items.length
-        ? `${index.plotName} · ${source} · ${index.items.length}항목`
-        : `${index.plotName} · 공개된 설정이 없어요.`);
+      setConnected(index.plotName, index.items.length ? `${source} · ${index.items.length}항목` : '공개된 설정이 없어요.');
       render();
     } catch (e) {
       if (state.ctx !== ctx) return;
